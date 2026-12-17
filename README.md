@@ -1,66 +1,203 @@
-# SUBSURFACE AI
-## AI-Based Underground Utility Detection, Mapping & Excavation Safety System
+# GPR Utility Management
+### AI-Based Underground Utility Detection, Mapping and Excavation Safety System
 
-SUBSURFACE AI is an academic engineering platform that analyzes Ground Penetrating Radar (GPR) B-scan imagery to detect underground utilities (`water_pipeline`, `drainage_pipeline`, `electrical_cable`, `communication_cable`), calibrate electromagnetic travel-time depth, reconstruct multi-scan utility routes, assess excavation risks, and export technical PDF reports.
+## About the Project
 
----
+GPR Utility Management is an AI-powered software application designed to analyze Ground Penetrating Radar (GPR) B-scan images for underground utility detection, mapping and excavation risk assessment.
 
-## Python 3.14 Compatibility & Installation
+The system aims to identify underground utilities such as water pipelines, drainage pipelines, electrical cables and communication cables using computer vision and deep learning.
 
-All dependencies in `requirements.txt` have been verified against **Python 3.14.0 (`win_amd64`)** via `pip install --dry-run`:
-- `streamlit >= 1.68.0` (`1.68.0`)
-- `ultralytics >= 8.4.0` (`8.4.244`)
-- `torch >= 2.10.0` (`2.15.0` `cp314`) & `torchvision >= 0.25.0` (`0.29.2`)
-- `opencv-python >= 5.0.0` (`5.1.0.95`)
-- `numpy >= 2.3.0`, `pandas >= 2.3.0`, `scipy >= 1.17.0` (`1.18.1` `cp314`)
-- `plotly >= 7.0.0` (`7.2.0`), `matplotlib >= 3.10.0`, `pillow >= 12.0.0`, `fpdf2 >= 2.8.0` (`2.9.0`)
+It also provides image preprocessing, depth estimation using calibration, underground route reconstruction and excavation safety decision support.
 
-### Installation Commands (Windows PowerShell with Python 3.14)
+## Objectives
+
+- Analyze GPR B-scan images.
+- Detect underground utility reflections using AI.
+- Improve image quality through preprocessing.
+- Estimate utility depth and position using calibration.
+- Visualize underground utility locations.
+- Reconstruct continuous utility routes from multiple scans.
+- Support safer excavation planning.
+
+## Technologies Used
+
+| Technology | Purpose |
+|---|---|
+| Python 3.14 | Programming language |
+| YOLO11 | Object detection |
+| OpenCV | Image preprocessing |
+| Streamlit | Web application |
+| SQLite | Database |
+| NumPy | Numerical processing |
+| Pandas | Data management |
+| Plotly | Interactive charts and 3D visualization |
+| Matplotlib | Image analysis |
+
+## Main Features
+
+### 1. GPR Image Upload
+Upload and display single or multiple GPR B-scan images.
+
+### 2. Image Preprocessing
+Apply noise reduction, contrast enhancement and image normalization.
+
+### 3. AI-Based Utility Detection
+Use a trained YOLO11 model to identify and classify underground utility reflections.
+
+### 4. Depth and Position Estimation
+Estimate underground utility depth using GPR travel time and soil velocity calibration.
+
+### 5. Underground Utility Mapping
+Visualize detected utilities and their estimated locations.
+
+### 6. Continuous Route Reconstruction
+Combine multiple scan detections to reconstruct possible underground utility routes.
+
+### 7. Simulated vs Real GPR Comparison
+Evaluate model performance on simulated and real GPR datasets.
+
+### 8. Smart Excavation Risk Planner
+Analyze possible conflicts between detected utilities and proposed excavation areas.
+
+### 9. 3D Underground Visualization
+Explore underground utility locations and routes in an interactive 3D view.
+
+### 10. GPR Scan Quality Analysis
+Analyze scan quality based on image noise, contrast and clarity.
+
+### 11. PDF Report Generation
+Generate downloadable reports containing scan analysis and detection results.
+
+### 12. AI Project Assistant
+Explain scan results, confidence scores and excavation risk assessments using available project data.
+
+## Project Structure
+
+```text
+GPR-utility-management/
+│
+├── app.py
+├── requirements.txt
+├── README.md
+│
+├── .streamlit/
+│   └── config.toml
+│
+├── scripts/
+│   ├── generate_simulated_gpr_dataset.py
+│   └── train_yolo11.py
+│
+├── subsurface/
+│   ├── assistant.py
+│   ├── config.py
+│   ├── database.py
+│   ├── detector.py
+│   ├── evaluation.py
+│   ├── pdf_report.py
+│   ├── physics.py
+│   ├── preprocessing.py
+│   ├── quality.py
+│   ├── risk_planner.py
+│   ├── route_reconstruction.py
+│   ├── synthetic_gpr.py
+│   └── visualization.py
+│
+└── tests/
+    └── test_core.py
+```
+
+## Installation and Setup
+
+### Prerequisites
+- Python 3.14
+- Git
+- Google Antigravity or Visual Studio Code
+
+### Step 1: Clone the repository
+
+```bash
+git clone https://github.com/varshanv839-afk/GPR-utility-management.git
+```
+
+### Step 2: Open the project folder
+
+```bash
+cd GPR-utility-management
+```
+
+### Step 3: Create a virtual environment
+
+```bash
+py -3.14 -m venv .venv
+```
+
+### Step 4: Activate the environment
+
+Windows PowerShell:
 
 ```powershell
-# 1. Create a Python 3.14 virtual environment (do not downgrade Python)
-py -3.14 -m venv .venv
-.\.venv\Scripts\Activate.ps1
+.venv\Scripts\activate
+```
 
-# 2. Verify Python version
-python --version   # Python 3.14.x
+### Step 5: Install dependencies
 
-# 3. Install verified compatible packages
-pip install --upgrade pip
+```bash
+python -m pip install --upgrade pip
 pip install -r requirements.txt
+```
 
-# 4. Launch SUBSURFACE AI
+### Step 6: Run the application
+
+```bash
 streamlit run app.py
 ```
 
+## Dataset and Model Requirements
+
+The application requires suitable GPR B-scan images for training and evaluation.
+
+A properly trained YOLO11 model with annotated GPR utility classes is required for actual utility classification.
+
+Depth estimation requires appropriate GPR calibration data, including travel time and soil electromagnetic velocity.
+
+GPS mapping and continuous route reconstruction require suitable survey coordinates and spatial information.
+
+## Research Contributions
+
+This project focuses on three areas:
+
+1. Continuous underground utility route reconstruction from multiple GPR scans.
+2. Performance evaluation using simulated and real GPR datasets.
+3. Intelligent excavation risk analysis based on detected underground utilities.
+
+## Limitations
+
+- Detection accuracy depends on dataset quality and model training.
+- Depth estimation requires calibration.
+- Continuous mapping requires multiple spatially referenced scans.
+- GPS mapping requires actual survey coordinates.
+- Risk analysis is a decision-support feature and does not certify excavation safety.
+
+## Future Enhancements
+
+- Improve detection performance using larger GPR datasets.
+- Integrate real-time GPR acquisition systems.
+- Improve 3D underground mapping.
+- Add advanced utility route tracking.
+- Evaluate the system using real field survey data.
+
+## Project Status
+
+Academic engineering mini-project under development.
+
+## Author
+
+**Varsha N.**
+
+Artificial Intelligence and Machine Learning Engineering
+
+Srinivas Institute of Technology, Mangaluru
+
 ---
 
-## Core Modules & Advanced Features
-
-1. **GPR Image Upload & History (`Module 1`)** — Single/multi PNG/JPG/JPEG upload, SQLite metadata persistence, plus optional physics-simulated corridor demo data (explicitly tagged `SIMULATED`).
-2. **Image Preprocessing (`Module 2`)** — Mean/Median-trace horizontal background removal, depth time-gain compensation, Bilateral/Median/Gaussian denoising, CLAHE contrast enhancement, and normalization with side-by-side comparison.
-3. **AI Utility Detection (`Module 3`)** — Real YOLO11 integration. Rejects generic COCO pretrained weights; displays a **Model Setup & Training Screen** when no GPR-trained `.pt` checkpoint is loaded.
-4. **Depth & Position Estimation (`Module 4`)** — EM velocity $v = c / \sqrt{\varepsilon_r}$ and two-way travel time depth $d = v \cdot (t - t_0) / 2$, known-depth back-calibration, and explicit `UNCALIBRATED` badges.
-5. **Underground Utility Mapping (`Module 5`)** — Interactive 2D plan-view and depth cross-section maps.
-6. **Continuous Utility Route Reconstruction (`Feature A`)** — Associates compatible detections across ordered scans while flagging uncertain links and missing intermediate sections without fabricating connections.
-7. **Simulated vs Real GPR Evaluation (`Feature B`)** — Separate Precision, Recall, F1, and mAP@50 tracking with Sim-to-Real domain-gap analysis.
-8. **Smart Excavation Risk Planner (`Feature C`)** — Transparent rule engine computing 3D clearances, `LOW / MEDIUM / HIGH` warnings, safety recommendations, and explicit decision-support disclaimer.
-9. **Interactive 3D Underground Visualization (`Feature D`)** — Rotatable 3D scene with utility routes, calibration status labels, and excavation prism wireframe.
-10. **GPR Scan Quality Analyzer (`Feature E`)** — Explainable 0–100 score from SNR, contrast, sharpness, horizontal banding, and clipping.
-11. **Explainable AI (`Feature F`)** — YOLO11 backbone feature activation heatmaps, hyperbola symmetry support scores, and low-confidence review flags.
-12. **PDF Engineering Report (`Feature G`)** — Multi-section PDF download with imagery, depth tables, maps, risk summary, and evaluation metrics.
-13. **Grounded AI Project Assistant (`Feature H`)** — Queries live SQLite records only; never fabricates results.
-14. **GPS Survey Mapping (`Feature I`)** — CSV or manual GPS endpoint entry; never generates fake coordinates.
-15. **Detection Verification (`Feature J`)** — Confirm, Reject, or Correct detections with an immutable `verification_history` audit table.
-
----
-
-## CLI Training & Dataset Scripts
-
-```powershell
-# Generate Simulated GPR dataset (YOLO11 format) + sample corridor scans
-python scripts/generate_simulated_gpr_dataset.py --train 80 --val 24
-
-# Train & validate YOLO11 on the dataset
-python scripts/train_yolo11.py --epochs 25 --output subsurface_yolo11_sim_gpr.pt
-```
+*This project is developed for academic and research purposes.*
