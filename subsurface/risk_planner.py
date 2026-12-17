@@ -201,3 +201,155 @@ def _build_recommendations(
     if overall_risk == "LOW":
         recs.append(f"No utilities detected within the {buffer_m:.2f} m safety buffer, but standard utility-clearance call-before-you-dig protocols still apply.")
     return recs
+
+
+def evaluate_stop_alerts(
+    detections: List[Dict[str, Any]],
+    stop_clearance_m: float = 0.75,
+    warning_clearance_m: float = 1.50,
+    proposed_cut_depth_m: float = 1.20,
+    x_min_m: float | None = None,
+    x_max_m: float | None = None,
+    y_min_m: float | None = None,
+    y_max_m: float | None = None,
+) -> Dict[str, Any]:
+    """Evaluate active detections for immediate STOP or WARNING excavation alerts.
+
+    Supports both spatial prism bounds (when x_min..y_max provided) and vertical cut-depth
+    clearance checks along a portable GPR sweep.
+    """
+    active = [d for d in detections if d.get("verification_status") != "rejected"]
+    stop_thr = max(0.1, float(stop_clearance_m))
+    warn_thr = max(stop_thr + 0.1, float(warning_clearance_m))
+    cut_depth = max(0.1, float(proposed_cut_depth_m))
+
+    stop_alerts: List[Dict[str, Any]] = []
+    warning_alerts: List[Dict[str, Any]] = []
+
+    use_box = None not in (x_min_m, x_max_m, y_min_m, y_max_m)
+    if use_box:
+        x_lo, x_hi = min(float(x_min_m), float(x_max_m)), max(float(x_min_m), float(x_max_m))
+        y_lo, y_hi = min(float(y_min_m), float(y_max_m)), max(float(y_min_m), float(y_max_m))
+
+    for det in active:
+        cls_name = det["utility_class"]
+        meta = UTILITY_METADATA.get(cls_name, {})
+        radius_m = float(meta.get("default_radius_m", 0.1))
+        uncert_m = float(det.get("depth_uncertainty_m", 0.15))
+        depth_m = float(det["estimated_depth_m"])
+
+        if use_box:
+            geom = _point_to_box_clearance(
+                float(det["horizontal_pos_m"]),
+                float(det.get("survey_y_m", 0.0)),
+                depth_m,
+                x_lo, x_hi, y_lo, y_hi, cut_depth,
+            )
+            raw_clear = geom["clearance_3d_m"]
+        else:
+            raw_clear = max(0.0, depth_m - cut_depth)
+
+        eff_clear = round(max(0.0, raw_clear - radius_m - 0.5 * uncert_m), 3)
+        cal_note = "Calibrated" if det.get("is_calibrated") else f"UNCALIBRATED (+/- {uncert_m:.2f} m)"
+
+        if eff_clear <= stop_thr:
+            reason = (
+                f"{meta.get('label', cls_name)} detected at depth {depth_m:.2f} m ({cal_note}) — "
+                f"effective clearance {eff_clear:.2f} m <= STOP threshold {stop_thr:.2f} m."
+            )
+            stop_alerts.append(
+                {
+                    "detection_id": det["id"],
+                    "scan_id": det["scan_id"],
+                    "utility_class": cls_name,
+                    "utility_label": str(meta.get("label", cls_name)),
+                    "severity": "STOP",
+                    "estimated_clearance_m": eff_clear,
+                    "estimated_depth_m": depth_m,
+                    "is_calibrated": bool(det.get("is_calibrated", False)),
+                    "reason": reason,
+                }
+            )
+        elif eff_clear <= warn_thr:
+            reason = (
+                f"{meta.get('label', cls_name)} within caution zone: effective clearance "
+                f"{eff_clear:.2f} m <= warning threshold {warn_thr:.2f} m ({cal_note})."
+            )
+            warning_alerts.append(
+                {
+                    "detection_id": det["id"],
+                    "scan_id": det["scan_id"],
+                    "utility_class": cls_name,
+                    "utility_label": str(meta.get("label", cls_name)),
+                    "severity": "WARNING",
+                    "estimated_clearance_m": eff_clear,
+                    "estimated_depth_m": depth_m,
+                    "is_calibrated": bool(det.get("is_calibrated", False)),
+                    "reason": reason,
+                }
+            )
+
+    stop_alerts.sort(key=lambda a: a["estimated_clearance_m"])
+    warning_alerts.sort(key=lambda a: a["estimated_clearance_m"])
+    state = "STOP" if stop_alerts else ("WARNING" if warning_alerts else "CLEAR")
+    return {
+        "state": state,
+        "stop_threshold_m": stop_thr,
+        "warning_threshold_m": warn_thr,
+        "proposed_cut_depth_m": cut_depth,
+        "stop_alerts": stop_alerts,
+        "warning_alerts": warning_alerts,
+        "disclaimer": DECISION_SUPPORT_DISCLAIMER,
+    }
+
+
+def trigger_audible_buzzer(
+    enabled: bool = True,
+    pulses: int = 2,
+    freq_hz: int = 1850,
+    duration_ms: int = 160,
+) -> Dict[str, Any]:
+    """Trigger an audible STOP buzzer via OS speaker (winsound on Windows) plus browser Web Audio script.
+
+    Gracefully handles headless or audio-less environments without failing.
+    """
+    if not enabled:
+        return {"triggered": False, "channel": "muted", "webaudio_html": ""}
+
+    hw_ok = False
+    try:
+        import winsound
+
+        for _ in range(max(1, min(3, int(pulses)))):
+            winsound.Beep(int(freq_hz), int(duration_ms))
+        hw_ok = True
+    except Exception:
+        hw_ok = False
+
+    # Browser Web Audio tone snippet for Streamlit UI audio feedback
+    webaudio_html = f"""
+    <script>
+    (function() {{
+        try {{
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            if (!AudioCtx) return;
+            const ctx = new AudioCtx();
+            const now = ctx.currentTime;
+            for (let i = 0; i < {int(pulses)}; i++) {{
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.type = 'square';
+                osc.frequency.setValueAtTime({int(freq_hz)}, now + i * 0.24);
+                gain.gain.setValueAtTime(0.12, now + i * 0.24);
+                gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.24 + {duration_ms / 1000.0:.2f});
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+                osc.start(now + i * 0.24);
+                osc.stop(now + i * 0.24 + {duration_ms / 1000.0:.2f});
+            }}
+        }} catch (e) {{}}
+    }})();
+    </script>
+    """
+    channel = "winsound+webaudio" if hw_ok else "webaudio_fallback"
+    return {"triggered": True, "hardware_beep": hw_ok, "channel": channel, "webaudio_html": webaudio_html}

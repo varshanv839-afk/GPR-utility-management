@@ -118,17 +118,28 @@ def generate_engineering_pdf_report(
     route_result: Dict[str, Any],
     risk_result: Optional[Dict[str, Any]],
     evaluations: List[Dict[str, Any]],
+    near_miss_events: Optional[List[Dict[str, Any]]] = None,
     output_filename: Optional[str] = None,
 ) -> Path:
-    """Build and save a multi-section PDF engineering report; returns output Path."""
-    try:
-        from fpdf import FPDF
-    except ImportError as exc:
-        raise RuntimeError("fpdf2 is required for PDF generation. Install via pip install fpdf2.") from exc
-
+    """Build and save a multi-section PDF engineering report (fpdf2 primary, Matplotlib PdfPages fallback)."""
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     out_path = REPORTS_DIR / (output_filename or f"subsurface_report_{ts}.pdf")
+
+    try:
+        from fpdf import FPDF
+    except ImportError:
+        return _generate_matplotlib_pdf_fallback(
+            out_path=out_path,
+            ts=ts,
+            project=project,
+            scans=scans,
+            detections=detections,
+            route_result=route_result,
+            risk_result=risk_result,
+            evaluations=evaluations,
+            near_miss_events=near_miss_events or [],
+        )
 
     pdf = FPDF()
     pdf.set_auto_page_break(auto=True, margin=14)
@@ -297,5 +308,122 @@ def generate_engineering_pdf_report(
             pdf.set_font("Helvetica", "", 9)
             pdf.cell(0, 6, "No model validation runs recorded yet.", new_x="LMARGIN", new_y="NEXT")
 
+        # Near-Miss & STOP Events
+        if near_miss_events:
+            pdf.ln(4)
+            pdf.set_font("Helvetica", "B", 13)
+            pdf.cell(0, 8, "7. STOP Alert & Near-Miss Event Log", new_x="LMARGIN", new_y="NEXT")
+            pdf.set_font("Helvetica", "", 8.5)
+            for nm in near_miss_events[:12]:
+                pdf.multi_cell(
+                    0,
+                    5,
+                    _safe_text(
+                        f"- [{nm['severity']}] {nm['utility_class']} | Clear={nm['estimated_clearance_m']:.2f}m "
+                        f"(Thr={nm['stop_threshold_m']:.2f}m) | Buzzer={nm['buzzer_channel']} | {nm['created_at']}"
+                    ),
+                )
+
     pdf.output(str(out_path))
+    return out_path
+
+
+def _generate_matplotlib_pdf_fallback(
+    out_path: Path,
+    ts: str,
+    project: Dict[str, Any],
+    scans: List[Dict[str, Any]],
+    detections: List[Dict[str, Any]],
+    route_result: Dict[str, Any],
+    risk_result: Optional[Dict[str, Any]],
+    evaluations: List[Dict[str, Any]],
+    near_miss_events: List[Dict[str, Any]],
+) -> Path:
+    """Zero-dependency Matplotlib PdfPages engineering report fallback when fpdf2 is absent."""
+    from matplotlib.backends.backend_pdf import PdfPages
+
+    active_dets = [d for d in detections if d.get("verification_status") != "rejected"]
+    calibrated_count = sum(1 for d in active_dets if d.get("is_calibrated"))
+
+    with PdfPages(out_path) as pdf:
+        # Page 1: Executive Summary + 2D Map
+        fig = plt.figure(figsize=(8.27, 11.69), dpi=150)
+        fig.patch.set_facecolor("#FFFFFF")
+        ax_txt = fig.add_axes([0.07, 0.54, 0.86, 0.40])
+        ax_txt.axis("off")
+
+        lines = [
+            f"Project: {project.get('name', 'Subsurface Survey')} | Generated: {ts} UTC",
+            f"Total GPR Scans: {len(scans)} | Active Utilities: {len(active_dets)} ({calibrated_count} calibrated)",
+            f"Reconstructed Routes: {route_result['summary']['total_routes']} | Missing Gaps: {route_result['summary']['missing_sections']}",
+            f"Latest Excavation Risk: {risk_result['overall_risk'] if risk_result else 'Not yet assessed'}",
+            f"Logged STOP / Near-Miss Events: {len(near_miss_events)}",
+            "",
+            "Active Detections & Depth Summary:",
+        ]
+        for d in active_dets[:12]:
+            cal_s = "Calibrated" if d.get("is_calibrated") else "UNCALIBRATED"
+            lines.append(
+                f"  #{d['id']} {d['utility_class']} | X={d['horizontal_pos_m']:.2f}m | "
+                f"Depth={d['estimated_depth_m']:.2f}+/-{d.get('depth_uncertainty_m', 0):.2f}m ({cal_s}) | Conf={d['confidence']:.2f}"
+            )
+        lines.append("")
+        lines.append(f"DISCLAIMER: {DECISION_SUPPORT_DISCLAIMER}")
+
+        ax_txt.text(0.0, 0.98, "SUBSURFACE AI - ENGINEERING INSPECTION REPORT", fontsize=14, fontweight="bold", color="#0B172A", va="top")
+        ax_txt.text(0.0, 0.89, "\n".join(lines), fontsize=8.5, color="#1E293B", va="top", family="monospace")
+
+        ax_map = fig.add_axes([0.10, 0.08, 0.82, 0.40])
+        ax_map.set_facecolor("#071120")
+        for cls_name, meta in UTILITY_METADATA.items():
+            pts = [d for d in active_dets if d["utility_class"] == cls_name]
+            if pts:
+                ax_map.scatter(
+                    [d["horizontal_pos_m"] for d in pts],
+                    [d.get("survey_y_m", 0.0) for d in pts],
+                    color=str(meta["color"]),
+                    label=str(meta["label"]),
+                    s=45,
+                )
+        ax_map.set_title("2D Underground Utility Plan Map", fontsize=10, color="#0B172A")
+        ax_map.set_xlabel("Horizontal Distance X (m)")
+        ax_map.set_ylabel("Survey Line Y (m)")
+        ax_map.grid(color="#334155", linestyle=":", linewidth=0.5)
+        if active_dets:
+            ax_map.legend(fontsize=7)
+        pdf.savefig(fig)
+        plt.close(fig)
+
+        # Page 2: Scan Imagery & Risk / Evaluations
+        fig2 = plt.figure(figsize=(8.27, 11.69), dpi=150)
+        fig2.patch.set_facecolor("#FFFFFF")
+        if scans and Path(scans[0]["original_path"]).exists():
+            sc = scans[0]
+            orig_rgb = load_image_rgb(sc["original_path"])
+            sc_dets = [d for d in active_dets if d["scan_id"] == sc["id"]]
+            det_rgb = render_detections_overlay(orig_rgb, sc_dets)
+            ax1 = fig2.add_axes([0.07, 0.56, 0.41, 0.34])
+            ax1.imshow(orig_rgb)
+            ax1.set_title(f"Original: {sc['scan_name']}", fontsize=9)
+            ax1.axis("off")
+            ax2 = fig2.add_axes([0.52, 0.56, 0.41, 0.34])
+            ax2.imshow(det_rgb)
+            ax2.set_title("Detection Overlay", fontsize=9)
+            ax2.axis("off")
+
+        ax_bot = fig2.add_axes([0.07, 0.08, 0.86, 0.42])
+        ax_bot.axis("off")
+        bot_lines = ["Model Evaluation & Near-Miss Log:"]
+        for ev in evaluations[:6]:
+            bot_lines.append(
+                f"  - {ev['model_name']} ({ev['dataset_type'].upper()}): P={ev['precision_score']:.3f}, R={ev['recall_score']:.3f}, F1={ev['f1_score']:.3f}, mAP50={ev['map50']:.3f}"
+            )
+        for nm in near_miss_events[:8]:
+            bot_lines.append(
+                f"  - [{nm['severity']}] {nm['utility_class']} | Clear={nm['estimated_clearance_m']:.2f}m | {nm['created_at']}"
+            )
+        ax_bot.text(0.0, 0.96, "\n".join(bot_lines), fontsize=8.5, color="#1E293B", va="top", family="monospace")
+        pdf.savefig(fig2)
+        plt.close(fig2)
+
     return out_path

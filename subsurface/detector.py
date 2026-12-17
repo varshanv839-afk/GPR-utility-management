@@ -113,12 +113,14 @@ def train_yolo11_gpr(
     base_architecture: str = "yolo11n.pt",
     output_filename: str = "subsurface_yolo11_gpr.pt",
     model_origin: str = "simulated_gpr",
+    progress_callback: Optional[Any] = None,
 ) -> Dict[str, Any]:
-    """Train YOLO11 on a GPR dataset (YAML) and save the resulting checkpoint + metrics."""
+    """Train YOLO11 on a GPR dataset (YAML) and save checkpoint + val/test metrics + confusion matrix."""
     ok, err = is_ultralytics_available()
     if not ok:
         raise RuntimeError(f"Cannot train YOLO11: {err}")
 
+    import yaml
     from ultralytics import YOLO
 
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
@@ -130,6 +132,18 @@ def train_yolo11_gpr(
     except Exception:
         # Fallback to architecture YAML if pretrained base download is unavailable offline
         model = YOLO("yolo11n.yaml")
+
+    if progress_callback is not None:
+        def _on_fit_epoch_end(trainer: Any) -> None:
+            try:
+                cur_ep = int(getattr(trainer, "epoch", 0)) + 1
+                tot_ep = int(getattr(trainer, "epochs", epochs))
+                metrics_dict = dict(getattr(trainer, "metrics", {}) or {})
+                progress_callback(cur_ep, tot_ep, metrics_dict)
+            except Exception:
+                pass
+
+        model.add_callback("on_fit_epoch_end", _on_fit_epoch_end)
 
     results = model.train(
         data=str(data_yaml),
@@ -152,8 +166,17 @@ def train_yolo11_gpr(
     target_pt = MODELS_DIR / output_filename
     shutil.copy2(best_pt, target_pt)
 
-    # Run validation on best weights
-    val_metrics = validate_yolo11_gpr(target_pt, data_yaml)
+    # Run validation on val split
+    val_metrics = validate_yolo11_gpr(target_pt, data_yaml, split="val")
+
+    # Run test split evaluation if defined in dataset YAML
+    test_metrics = None
+    try:
+        cfg_data = yaml.safe_load(Path(data_yaml).read_text(encoding="utf-8")) or {}
+        if cfg_data.get("test"):
+            test_metrics = validate_yolo11_gpr(target_pt, data_yaml, split="test")
+    except Exception:
+        test_metrics = None
 
     meta = {
         "model_name": output_filename,
@@ -163,6 +186,7 @@ def train_yolo11_gpr(
         "imgsz": int(imgsz),
         "data_yaml": str(data_yaml),
         "metrics": val_metrics,
+        "test_metrics": test_metrics,
     }
     _meta_path_for(target_pt).write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
@@ -170,11 +194,16 @@ def train_yolo11_gpr(
         "model_path": str(target_pt),
         "meta": meta,
         "metrics": val_metrics,
+        "test_metrics": test_metrics,
     }
 
 
-def validate_yolo11_gpr(model_path: Path | str, data_yaml: Path | str) -> Dict[str, Any]:
-    """Validate a trained GPR YOLO11 model on a YOLO-format dataset and extract P/R/F1/mAP."""
+def validate_yolo11_gpr(
+    model_path: Path | str,
+    data_yaml: Path | str,
+    split: str = "val",
+) -> Dict[str, Any]:
+    """Validate a trained GPR YOLO11 model on val/test split and extract P/R/F1/mAP + confusion matrix."""
     ok, msg, _ = validate_gpr_checkpoint(model_path)
     if not ok:
         raise RuntimeError(msg)
@@ -182,7 +211,7 @@ def validate_yolo11_gpr(model_path: Path | str, data_yaml: Path | str) -> Dict[s
     from ultralytics import YOLO
 
     model = YOLO(str(model_path))
-    val_res = model.val(data=str(data_yaml), verbose=False)
+    val_res = model.val(data=str(data_yaml), split=split, verbose=False)
     box = val_res.box
 
     precision = float(getattr(box, "mp", 0.0))
@@ -197,7 +226,10 @@ def validate_yolo11_gpr(model_path: Path | str, data_yaml: Path | str) -> Dict[s
     p_arr = getattr(box, "p", None)
     r_arr = getattr(box, "r", None)
 
-    for idx, cls_idx in enumerate(getattr(box, "ap_class_index", []) or []):
+    ap_cls = getattr(box, "ap_class_index", None)
+    if ap_cls is None:
+        ap_cls = []
+    for idx, cls_idx in enumerate(ap_cls):
         cls_name = str(names.get(int(cls_idx), f"class_{cls_idx}"))
         p_val = float(p_arr[idx]) if p_arr is not None and idx < len(p_arr) else precision
         r_val = float(r_arr[idx]) if r_arr is not None and idx < len(r_arr) else recall
@@ -210,13 +242,22 @@ def validate_yolo11_gpr(model_path: Path | str, data_yaml: Path | str) -> Dict[s
             "ap50": round(ap50_val, 4),
         }
 
+    cm_matrix: Optional[List[List[float]]] = None
+    cm_labels: List[str] = [str(names.get(i, UTILITY_CLASSES[i])) for i in range(len(UTILITY_CLASSES))] + ["background"]
+    cm_obj = getattr(val_res, "confusion_matrix", None)
+    if cm_obj is not None and getattr(cm_obj, "matrix", None) is not None:
+        cm_matrix = np.asarray(cm_obj.matrix).tolist()
+
     return {
+        "split": split,
         "precision": round(precision, 4),
         "recall": round(recall, 4),
         "f1": round(f1, 4),
         "map50": round(map50, 4),
         "map50_95": round(map50_95, 4),
         "per_class": per_class,
+        "confusion_matrix": cm_matrix,
+        "confusion_labels": cm_labels,
     }
 
 

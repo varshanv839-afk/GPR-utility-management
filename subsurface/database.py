@@ -157,6 +157,38 @@ class DatabaseManager:
                     created_at TEXT NOT NULL,
                     FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
                 );
+
+                CREATE TABLE IF NOT EXISTS camera_captures (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    project_id INTEGER NOT NULL,
+                    camera_index INTEGER NOT NULL DEFAULT 0,
+                    image_path TEXT NOT NULL,
+                    width_px INTEGER NOT NULL,
+                    height_px INTEGER NOT NULL,
+                    purpose TEXT NOT NULL DEFAULT 'surface_monitoring',
+                    notes TEXT DEFAULT '',
+                    captured_at TEXT NOT NULL,
+                    FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS near_miss_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    project_id INTEGER NOT NULL,
+                    scan_id INTEGER,
+                    detection_id INTEGER,
+                    utility_class TEXT NOT NULL,
+                    estimated_clearance_m REAL NOT NULL,
+                    stop_threshold_m REAL NOT NULL,
+                    estimated_depth_m REAL NOT NULL,
+                    is_calibrated INTEGER NOT NULL DEFAULT 0,
+                    severity TEXT NOT NULL DEFAULT 'STOP',
+                    reason TEXT NOT NULL,
+                    buzzer_triggered INTEGER NOT NULL DEFAULT 0,
+                    buzzer_channel TEXT DEFAULT 'none',
+                    acknowledged INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+                );
                 """
             )
             # Ensure a default workspace project exists
@@ -677,3 +709,107 @@ class DatabaseManager:
                 d["recommendations"] = json.loads(d["recommendations_json"])
                 out.append(d)
             return out
+
+    # ---------------- Camera Captures (Surface Monitoring Only) ----------------
+    def add_camera_capture(
+        self,
+        project_id: int,
+        image_path: str,
+        width_px: int,
+        height_px: int,
+        camera_index: int = 0,
+        purpose: str = "surface_monitoring",
+        notes: str = "",
+    ) -> int:
+        with self.connection() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO camera_captures (
+                    project_id, camera_index, image_path, width_px, height_px,
+                    purpose, notes, captured_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (project_id, camera_index, image_path, width_px, height_px, purpose, notes, _utc_now()),
+            )
+            return int(cur.lastrowid)
+
+    def list_camera_captures(self, project_id: int) -> List[Dict[str, Any]]:
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM camera_captures WHERE project_id = ? ORDER BY id DESC",
+                (project_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def delete_camera_capture(self, capture_id: int) -> None:
+        with self.connection() as conn:
+            conn.execute("DELETE FROM camera_captures WHERE id = ?", (capture_id,))
+
+    # ---------------- Near-Miss & STOP Events ----------------
+    def add_near_miss_event(
+        self,
+        project_id: int,
+        utility_class: str,
+        estimated_clearance_m: float,
+        stop_threshold_m: float,
+        estimated_depth_m: float,
+        reason: str,
+        scan_id: Optional[int] = None,
+        detection_id: Optional[int] = None,
+        is_calibrated: bool = False,
+        severity: str = "STOP",
+        buzzer_triggered: bool = False,
+        buzzer_channel: str = "none",
+    ) -> int:
+        with self.connection() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO near_miss_events (
+                    project_id, scan_id, detection_id, utility_class,
+                    estimated_clearance_m, stop_threshold_m, estimated_depth_m,
+                    is_calibrated, severity, reason, buzzer_triggered,
+                    buzzer_channel, acknowledged, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+                """,
+                (
+                    project_id,
+                    scan_id,
+                    detection_id,
+                    utility_class,
+                    float(estimated_clearance_m),
+                    float(stop_threshold_m),
+                    float(estimated_depth_m),
+                    1 if is_calibrated else 0,
+                    severity,
+                    reason,
+                    1 if buzzer_triggered else 0,
+                    buzzer_channel,
+                    _utc_now(),
+                ),
+            )
+            return int(cur.lastrowid)
+
+    def list_near_miss_events(self, project_id: int) -> List[Dict[str, Any]]:
+        with self.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT nm.*, s.scan_name
+                FROM near_miss_events nm
+                LEFT JOIN scans s ON nm.scan_id = s.id
+                WHERE nm.project_id = ?
+                ORDER BY nm.id DESC
+                """,
+                (project_id,),
+            ).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                d["is_calibrated"] = bool(d["is_calibrated"])
+                d["buzzer_triggered"] = bool(d["buzzer_triggered"])
+                d["acknowledged"] = bool(d["acknowledged"])
+                out.append(d)
+            return out
+
+    def acknowledge_near_miss_event(self, event_id: int) -> None:
+        with self.connection() as conn:
+            conn.execute("UPDATE near_miss_events SET acknowledged = 1 WHERE id = ?", (event_id,))

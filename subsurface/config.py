@@ -10,11 +10,16 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = PROJECT_ROOT / "data"
 UPLOADS_DIR = DATA_DIR / "uploads"
 PROCESSED_DIR = DATA_DIR / "processed"
+CAMERA_DIR = DATA_DIR / "camera_captures"
 SAMPLE_SCANS_DIR = DATA_DIR / "sample_scans"
 SIMULATED_DATASET_DIR = DATA_DIR / "simulated_gpr"
+DATASET_300_DIR = DATA_DIR / "gpr_dataset_300"
 MODELS_DIR = PROJECT_ROOT / "models"
 REPORTS_DIR = DATA_DIR / "reports"
 DB_PATH = DATA_DIR / "subsurface.db"
+
+DEFAULT_STOP_CLEARANCE_M = 0.75
+DEFAULT_WARNING_CLEARANCE_M = 1.50
 
 SPEED_OF_LIGHT_M_PER_NS = 0.299792458
 
@@ -84,15 +89,16 @@ SOIL_PRESETS: Dict[str, SoilPreset] = {
     "Custom Permittivity": SoilPreset("Custom", 9.0, "User-defined relative permittivity."),
 }
 
-# Dark Navy UI palette tokens
+# Deep Midnight Navy & Dark Graphite SaaS palette tokens
 THEME = {
-    "bg_primary": "#071120",
-    "bg_secondary": "#0F1E36",
-    "bg_card": "#132644",
-    "border": "#1E3A5F",
+    "bg_primary": "#050C18",
+    "bg_secondary": "#0D1524",
+    "bg_card": "#111C2E",
+    "border": "#1B2A44",
     "text_primary": "#E2E8F0",
     "text_muted": "#94A3B8",
-    "accent": "#38BDF8",
+    "accent": "#00E5FF",
+    "accent_blue": "#3B82F6",
     "success": "#10B981",
     "warning": "#F59E0B",
     "danger": "#EF4444",
@@ -105,8 +111,10 @@ def ensure_directories() -> None:
         DATA_DIR,
         UPLOADS_DIR,
         PROCESSED_DIR,
+        CAMERA_DIR,
         SAMPLE_SCANS_DIR,
         SIMULATED_DATASET_DIR,
+        DATASET_300_DIR,
         MODELS_DIR,
         REPORTS_DIR,
     ):

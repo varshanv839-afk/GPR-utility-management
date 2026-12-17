@@ -15,6 +15,14 @@ import streamlit as st
 from PIL import Image
 
 from subsurface.assistant import answer_project_question
+from subsurface.camera import (
+    CAMERA_SCOPE_NOTICE,
+    open_camera_stream,
+    probe_camera_devices,
+    read_camera_frame_rgb,
+    release_camera_stream,
+    save_camera_capture,
+)
 from subsurface.config import (
     MODELS_DIR,
     PROCESSED_DIR,
@@ -130,6 +138,20 @@ if "chat_history" not in st.session_state:
     st.session_state["chat_history"] = []
 if "last_xai" not in st.session_state:
     st.session_state["last_xai"] = {}
+if "camera_streaming" not in st.session_state:
+    st.session_state["camera_streaming"] = False
+if "camera_handle" not in st.session_state:
+    st.session_state["camera_handle"] = None
+if "camera_index" not in st.session_state:
+    st.session_state["camera_index"] = 0
+if "camera_probe" not in st.session_state:
+    st.session_state["camera_probe"] = None
+if "camera_status_msg" not in st.session_state:
+    st.session_state["camera_status_msg"] = "Camera stopped."
+if "latest_camera_frame" not in st.session_state:
+    st.session_state["latest_camera_frame"] = None
+if "latest_camera_capture" not in st.session_state:
+    st.session_state["latest_camera_capture"] = None
 
 
 def _recompute_scan_detections_physics(scan_id: int) -> None:
@@ -207,6 +229,7 @@ with st.sidebar:
             "6. GPS Survey Mapping",
             "7. Sim vs Real Evaluation",
             "8. PDF Report & AI Assistant",
+            "9. Live Camera (OpenCV)",
         ],
     )
 
@@ -224,6 +247,13 @@ with st.sidebar:
         st.session_state["active_model_path"] = ""
         st.markdown('<span class="badge badge-warn">No GPR Model Loaded</span>', unsafe_allow_html=True)
         st.caption("Configure or train YOLO11 in Module 3.")
+
+# Release active OpenCV camera handle cleanly when navigating away from Module 9
+if nav_page != "9. Live Camera (OpenCV)" and st.session_state.get("camera_handle") is not None:
+    release_camera_stream(st.session_state["camera_handle"])
+    st.session_state["camera_handle"] = None
+    st.session_state["camera_streaming"] = False
+    st.session_state["camera_status_msg"] = "Camera released when switching modules."
 
 # Load live project records from SQLite
 scans = db.list_scans(project_id)
@@ -1256,3 +1286,222 @@ elif nav_page == "8. PDF Report & AI Assistant":
             for role, msg in st.session_state["chat_history"][-8:]:
                 with st.chat_message(role):
                     st.markdown(msg)
+
+
+# ---------------------------------------------------------------------------
+# MODULE 9: Live Camera (OpenCV Surface Monitoring)
+# ---------------------------------------------------------------------------
+elif nav_page == "9. Live Camera (OpenCV)":
+    st.subheader("Module 9: Live Camera (OpenCV Surface Monitoring)")
+    st.warning(
+        f"**Important Technical Limitation:** A normal optical webcam **cannot detect underground pipes or cables** "
+        f"through soil or pavement.\n\n{CAMERA_SCOPE_NOTICE}"
+    )
+
+    cam_col_left, cam_col_right = st.columns([1.45, 1.0])
+
+    with cam_col_right:
+        with st.container(border=True):
+            st.markdown("#### Camera Device & Stream Controls")
+
+            if st.button("Detect Camera Devices", use_container_width=True):
+                if st.session_state.get("camera_handle") is not None:
+                    release_camera_stream(st.session_state["camera_handle"])
+                    st.session_state["camera_handle"] = None
+                    st.session_state["camera_streaming"] = False
+                    st.session_state["camera_status_msg"] = "Camera released for device detection."
+                st.session_state["camera_probe"] = probe_camera_devices(max_index=4)
+
+            probe_res = st.session_state.get("camera_probe")
+            if probe_res is None:
+                probe_res = probe_camera_devices(max_index=3)
+                st.session_state["camera_probe"] = probe_res
+
+            if not probe_res.get("opencv_available", False):
+                st.error(f"OpenCV camera unavailable: {probe_res.get('status_text', 'OpenCV not installed.')}")
+            elif probe_res.get("available_indices"):
+                st.success(probe_res["status_text"])
+            else:
+                st.info(probe_res["status_text"])
+
+            avail_indices = probe_res.get("available_indices") or []
+            default_cam_idx = avail_indices[0] if avail_indices else int(st.session_state["camera_index"])
+            if avail_indices:
+                index_options = sorted(set(avail_indices + list(range(5))))
+                cam_idx = st.selectbox(
+                    "Camera Index",
+                    options=index_options,
+                    index=index_options.index(default_cam_idx) if default_cam_idx in index_options else 0,
+                    format_func=lambda idx: f"Camera {idx} (Detected)" if idx in avail_indices else f"Camera {idx}",
+                )
+            else:
+                cam_idx = st.number_input("Camera Index", min_value=0, max_value=10, value=int(default_cam_idx), step=1)
+            st.session_state["camera_index"] = int(cam_idx)
+
+            btn_c1, btn_c2 = st.columns(2)
+            if btn_c1.button("Start Camera", type="primary", use_container_width=True):
+                # Always release any existing handle so only one camera handle is ever open
+                if st.session_state.get("camera_handle") is not None:
+                    release_camera_stream(st.session_state["camera_handle"])
+                    st.session_state["camera_handle"] = None
+                    st.session_state["camera_streaming"] = False
+
+                cap, status_msg = open_camera_stream(int(cam_idx))
+                if cap is None:
+                    st.session_state["camera_handle"] = None
+                    st.session_state["camera_streaming"] = False
+                    st.session_state["camera_status_msg"] = status_msg
+                    st.error(status_msg)
+                else:
+                    ok_init, init_frame, init_msg = read_camera_frame_rgb(cap)
+                    if ok_init and init_frame is not None:
+                        st.session_state["camera_handle"] = cap
+                        st.session_state["camera_streaming"] = True
+                        st.session_state["camera_status_msg"] = status_msg
+                        st.session_state["latest_camera_frame"] = init_frame
+                        st.rerun()
+                    else:
+                        release_camera_stream(cap)
+                        err_text = f"Camera {cam_idx} failed initial frame read: {init_msg}"
+                        st.session_state["camera_handle"] = None
+                        st.session_state["camera_streaming"] = False
+                        st.session_state["camera_status_msg"] = err_text
+                        st.error(err_text)
+
+            if btn_c2.button("Stop Camera", use_container_width=True):
+                release_camera_stream(st.session_state.get("camera_handle"))
+                st.session_state["camera_handle"] = None
+                st.session_state["camera_streaming"] = False
+                st.session_state["camera_status_msg"] = "Camera stopped and released."
+                st.rerun()
+
+            conn_badge = "badge-ok" if st.session_state["camera_streaming"] else "badge-warn"
+            conn_label = "STREAMING" if st.session_state["camera_streaming"] else "STOPPED"
+            st.markdown(
+                f"Status: <span class='badge {conn_badge}'>{conn_label}</span> — `{st.session_state['camera_status_msg']}`",
+                unsafe_allow_html=True,
+            )
+
+            st.divider()
+            capture_notes = st.text_input("Surface Documentation Note (Optional)", placeholder="Surface utility marking / trench perimeter")
+            if st.button("Capture Image", use_container_width=True):
+                frame_to_save = st.session_state.get("latest_camera_frame")
+                if st.session_state["camera_streaming"] and st.session_state.get("camera_handle") is not None:
+                    ok_cap, fresh_frame, cap_msg = read_camera_frame_rgb(st.session_state["camera_handle"])
+                    if ok_cap and fresh_frame is not None:
+                        frame_to_save = fresh_frame
+                        st.session_state["latest_camera_frame"] = fresh_frame
+                    else:
+                        release_camera_stream(st.session_state["camera_handle"])
+                        st.session_state["camera_handle"] = None
+                        st.session_state["camera_streaming"] = False
+                        st.session_state["camera_status_msg"] = cap_msg
+                        st.error(f"Capture failed — {cap_msg}")
+                        frame_to_save = None
+
+                if frame_to_save is None:
+                    st.warning("No live frame available to capture. Start a working camera first.")
+                else:
+                    saved_meta = save_camera_capture(frame_to_save, camera_index=int(cam_idx))
+                    db.add_camera_capture(
+                        project_id=project_id,
+                        image_path=saved_meta["image_path"],
+                        width_px=saved_meta["width_px"],
+                        height_px=saved_meta["height_px"],
+                        camera_index=int(cam_idx),
+                        purpose="surface_monitoring",
+                        notes=capture_notes.strip(),
+                    )
+                    st.session_state["latest_camera_capture"] = saved_meta
+                    st.success(f"Surface image captured and saved: `{saved_meta['image_path']}`")
+                    st.rerun()
+
+            if probe_res.get("details"):
+                with st.expander("Detected Camera Probe Details"):
+                    st.dataframe(pd.DataFrame(probe_res["details"]), use_container_width=True, hide_index=True)
+
+    with cam_col_left:
+        with st.container(border=True):
+            st.markdown("#### Live Camera Preview (Surface Site Only)")
+
+            @st.fragment(run_every=0.35 if st.session_state["camera_streaming"] else None)
+            def _render_live_camera_feed() -> None:
+                if st.session_state["camera_streaming"] and st.session_state.get("camera_handle") is not None:
+                    ok_f, frame_rgb, err_msg = read_camera_frame_rgb(st.session_state["camera_handle"])
+                    if ok_f and frame_rgb is not None:
+                        st.session_state["latest_camera_frame"] = frame_rgb
+                        st.image(
+                            frame_rgb,
+                            caption=f"Live Optical Feed — Camera {st.session_state['camera_index']} (Surface Monitoring Only · Not Sent to GPR YOLO11)",
+                            use_container_width=True,
+                        )
+                    else:
+                        release_camera_stream(st.session_state["camera_handle"])
+                        st.session_state["camera_handle"] = None
+                        st.session_state["camera_streaming"] = False
+                        st.session_state["camera_status_msg"] = err_msg
+                        st.error(f"Camera disconnected or unreadable: {err_msg}")
+                elif st.session_state.get("latest_camera_frame") is not None:
+                    st.image(
+                        st.session_state["latest_camera_frame"],
+                        caption="Last Optical Frame (Camera Stopped)",
+                        use_container_width=True,
+                    )
+                else:
+                    st.info("Camera stream is stopped. Click **Start Camera** to begin live surface monitoring.")
+
+            _render_live_camera_feed()
+
+    st.divider()
+    latest_cap = st.session_state.get("latest_camera_capture")
+    cam_history = db.list_camera_captures(project_id)
+
+    c_latest, c_hist = st.columns([1.0, 1.35])
+    with c_latest:
+        with st.container(border=True):
+            st.markdown("#### Latest Captured Surface Image")
+            display_cap_path = None
+            display_cap_time = None
+            if latest_cap and Path(latest_cap["image_path"]).exists():
+                display_cap_path = latest_cap["image_path"]
+                display_cap_time = latest_cap["timestamp"]
+            elif cam_history and Path(cam_history[0]["image_path"]).exists():
+                display_cap_path = cam_history[0]["image_path"]
+                display_cap_time = cam_history[0]["captured_at"]
+
+            if display_cap_path:
+                st.image(load_image_rgb(display_cap_path), caption=f"Captured: {display_cap_time}", use_container_width=True)
+                st.code(display_cap_path, language=None)
+                st.caption("Stored strictly as surface-site documentation (never fed to GPR underground detection).")
+            else:
+                st.info("No surface camera images captured for this project yet.")
+
+    with c_hist:
+        with st.container(border=True):
+            st.markdown(f"#### Surface Documentation History ({len(cam_history)})")
+            if not cam_history:
+                st.caption("Captured images will appear here with timestamps and file paths.")
+            else:
+                hist_df = pd.DataFrame(
+                    [
+                        {
+                            "ID": c["id"],
+                            "Camera": c["camera_index"],
+                            "Resolution": f"{c['width_px']}x{c['height_px']}",
+                            "Purpose": c["purpose"],
+                            "File Path": c["image_path"],
+                            "Notes": c["notes"],
+                            "Captured At": c["captured_at"],
+                        }
+                        for c in cam_history
+                    ]
+                )
+                st.dataframe(hist_df, use_container_width=True, hide_index=True)
+                del_cap_id = st.selectbox(
+                    "Remove Surface Capture Record",
+                    [c["id"] for c in cam_history],
+                    format_func=lambda cid: next(f"#{c['id']} · {Path(c['image_path']).name}" for c in cam_history if c["id"] == cid),
+                )
+                if st.button("Delete Selected Surface Capture"):
+                    db.delete_camera_capture(del_cap_id)
+                    st.rerun()
