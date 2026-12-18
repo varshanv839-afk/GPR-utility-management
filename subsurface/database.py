@@ -76,6 +76,7 @@ class DatabaseManager:
                     quality_details_json TEXT DEFAULT '{}',
                     preprocess_params_json TEXT DEFAULT '{}',
                     notes TEXT DEFAULT '',
+                    file_hash TEXT DEFAULT '',
                     created_at TEXT NOT NULL,
                     FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
                 );
@@ -191,6 +192,11 @@ class DatabaseManager:
                 );
                 """
             )
+            # Backward-compatible migration for existing databases
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(scans)").fetchall()}
+            if "file_hash" not in cols:
+                conn.execute("ALTER TABLE scans ADD COLUMN file_hash TEXT DEFAULT ''")
+
             # Ensure a default workspace project exists
             existing = conn.execute("SELECT id FROM projects LIMIT 1").fetchone()
             if existing is None:
@@ -245,6 +251,7 @@ class DatabaseManager:
         quality_grade: Optional[str] = None,
         quality_details: Optional[Dict[str, Any]] = None,
         notes: str = "",
+        file_hash: str = "",
     ) -> int:
         with self.connection() as conn:
             cur = conn.execute(
@@ -254,8 +261,8 @@ class DatabaseManager:
                     scan_order, survey_line_y_m, scan_length_m, time_window_ns, time_zero_ns,
                     soil_type, soil_permittivity, velocity_m_per_ns, is_calibrated,
                     gps_start_lat, gps_start_lon, gps_end_lat, gps_end_lon, gps_elevation_m,
-                    quality_score, quality_grade, quality_details_json, notes, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    quality_score, quality_grade, quality_details_json, notes, file_hash, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     project_id,
@@ -282,10 +289,22 @@ class DatabaseManager:
                     quality_grade,
                     json.dumps(quality_details or {}),
                     notes,
+                    file_hash,
                     _utc_now(),
                 ),
             )
             return int(cur.lastrowid)
+
+    def find_duplicate_scan(self, project_id: int, file_hash: str) -> Optional[Dict[str, Any]]:
+        """Check whether an identical scan content hash already exists in the project."""
+        if not file_hash:
+            return None
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM scans WHERE project_id = ? AND file_hash = ? LIMIT 1",
+                (project_id, file_hash),
+            ).fetchone()
+            return self._parse_scan(row) if row else None
 
     def list_scans(self, project_id: int) -> List[Dict[str, Any]]:
         with self.connection() as conn:

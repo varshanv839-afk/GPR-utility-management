@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, Dict, Tuple
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
 try:
     import cv2
@@ -33,10 +33,45 @@ class PreprocessConfig:
         return asdict(self)
 
 
+def pil_image_to_rgb_array(
+    img: Image.Image,
+    max_dimension: int = 2560,
+) -> Tuple[np.ndarray, bool]:
+    """Convert any PIL Image (8-bit, 16-bit grayscale, RGBA, palette, CMYK) into contiguous uint8 RGB."""
+    transposed = ImageOps.exif_transpose(img)
+    was_resized = False
+
+    if max_dimension > 0 and max(transposed.size) > max_dimension:
+        scale = max_dimension / float(max(transposed.size))
+        new_w = max(16, int(round(transposed.width * scale)))
+        new_h = max(16, int(round(transposed.height * scale)))
+        transposed = transposed.resize((new_w, new_h), Image.Resampling.LANCZOS)
+        was_resized = True
+
+    if transposed.mode in ("I;16", "I;16B", "I;16L", "I", "F"):
+        arr_f = np.asarray(transposed, dtype=np.float32)
+        lo, hi = float(np.min(arr_f)), float(np.max(arr_f))
+        if hi - lo > 1e-6:
+            u8 = np.clip((arr_f - lo) / (hi - lo) * 255.0, 0.0, 255.0).astype(np.uint8)
+        else:
+            u8 = np.zeros_like(arr_f, dtype=np.uint8)
+        rgb = np.stack([u8, u8, u8], axis=-1)
+    elif transposed.mode in ("RGBA", "LA", "PA"):
+        rgba = transposed.convert("RGBA")
+        bg = Image.new("RGBA", rgba.size, (0, 0, 0, 255))
+        rgb_img = Image.alpha_composite(bg, rgba).convert("RGB")
+        rgb = np.asarray(rgb_img, dtype=np.uint8)
+    else:
+        rgb = np.asarray(transposed.convert("RGB"), dtype=np.uint8)
+
+    return np.ascontiguousarray(rgb, dtype=np.uint8), was_resized
+
+
 def load_image_rgb(path: Path | str) -> np.ndarray:
     """Load PNG/JPG/JPEG image as uint8 RGB numpy array."""
     with Image.open(path) as img:
-        return np.array(img.convert("RGB"), dtype=np.uint8)
+        arr, _ = pil_image_to_rgb_array(img, max_dimension=0)
+        return arr
 
 
 def save_image_rgb(img_rgb: np.ndarray, path: Path | str) -> None:

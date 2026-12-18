@@ -13,7 +13,12 @@ from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from subsurface.acquisition import ingest_gpr_scan_files, probe_gpr_hardware_interfaces
+from subsurface.acquisition import (
+    ingest_gpr_scan_files,
+    ingest_gpr_scan_files_detailed,
+    probe_gpr_hardware_interfaces,
+    validate_and_decode_uploaded_image,
+)
 from subsurface.assistant import answer_project_question
 from subsurface.camera import open_camera_stream, probe_camera_devices, release_camera_stream, save_camera_capture
 from subsurface.database import DatabaseManager
@@ -26,7 +31,7 @@ from subsurface.physics import (
     interpolate_gps_along_scan,
     velocity_from_permittivity,
 )
-from subsurface.preprocessing import PreprocessConfig, preprocess_gpr_image
+from subsurface.preprocessing import PreprocessConfig, load_image_rgb, preprocess_gpr_image
 from subsurface.quality import analyze_scan_quality
 from subsurface.risk_planner import evaluate_excavation_risk, evaluate_stop_alerts, trigger_audible_buzzer
 from subsurface.route_reconstruction import reconstruct_utility_routes
@@ -113,6 +118,82 @@ class SubsurfaceCoreTests(unittest.TestCase):
             ing = ingest_gpr_scan_files(db, pid, [_DummyUpload("test_scan.png", bscan)], dataset_type="simulated")
             self.assertEqual(len(ing), 1)
             self.assertEqual(len(db.list_scans(pid)), 1)
+
+    def test_gpr_upload_png_jpg_invalid_and_duplicates(self) -> None:
+        class _RawUpload:
+            def __init__(self, name: str, raw: bytes) -> None:
+                self.name = name
+                self._raw = raw
+
+            def getvalue(self) -> bytes:
+                return self._raw
+
+        bscan_png, _ = generate_simulated_bscan(seed=31)
+        bscan_jpg, _ = generate_simulated_bscan(seed=32)
+
+        buf_png = io.BytesIO()
+        Image.fromarray(bscan_png).convert("RGBA").save(buf_png, format="PNG")
+        png_bytes = buf_png.getvalue()
+
+        buf_jpg = io.BytesIO()
+        Image.fromarray(bscan_jpg).save(buf_jpg, format="JPEG", quality=92)
+        jpg_bytes = buf_jpg.getvalue()
+
+        corrupt_png_bytes = b"this is not a real png image"
+        bad_ext_bytes = png_bytes
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            db = DatabaseManager(tmp_path / "upload_test.db")
+            pid = db.list_projects()[0]["id"]
+
+            # Pre-check validator on valid PNG, valid JPG, invalid corrupt PNG, and invalid .txt
+            v_png = validate_and_decode_uploaded_image(_RawUpload("Line 01 (RGBA).png", png_bytes))
+            v_jpg = validate_and_decode_uploaded_image(_RawUpload("Line_02.JPG", jpg_bytes))
+            v_bad = validate_and_decode_uploaded_image(_RawUpload("corrupt_scan.png", corrupt_png_bytes))
+            v_ext = validate_and_decode_uploaded_image(_RawUpload("notes.txt", bad_ext_bytes))
+
+            self.assertTrue(v_png["valid"])
+            self.assertEqual(v_png["format"], "PNG")
+            self.assertTrue(v_jpg["valid"])
+            self.assertEqual(v_jpg["format"], "JPEG")
+            self.assertFalse(v_bad["valid"])
+            self.assertIn("Corrupted or invalid", v_bad["error"])
+            self.assertFalse(v_ext["valid"])
+            self.assertIn("Unsupported file extension", v_ext["error"])
+
+            # Ingest valid PNG + valid JPG + invalid file + duplicate PNG in one batch
+            res = ingest_gpr_scan_files_detailed(
+                db=db,
+                project_id=pid,
+                uploaded_files=[
+                    _RawUpload("Line 01 (RGBA).png", png_bytes),
+                    _RawUpload("Line_02.JPG", jpg_bytes),
+                    _RawUpload("corrupt_scan.png", corrupt_png_bytes),
+                    _RawUpload("Line 01 duplicate.png", png_bytes),
+                ],
+                dataset_type="real",
+            )
+            self.assertEqual(len(res["saved"]), 2)
+            self.assertEqual(len(res["errors"]), 1)
+            self.assertEqual(len(res["duplicates"]), 1)
+
+            # Re-uploading same JPG must be caught by SQLite duplicate check
+            res_dup = ingest_gpr_scan_files_detailed(
+                db=db,
+                project_id=pid,
+                uploaded_files=[_RawUpload("Line_02_again.jpg", jpg_bytes)],
+                dataset_type="real",
+            )
+            self.assertEqual(len(res_dup["saved"]), 0)
+            self.assertEqual(len(res_dup["duplicates"]), 1)
+
+            # Verify saved images load into PIL & OpenCV preprocessing cleanly
+            for sc in db.list_scans(pid):
+                loaded = load_image_rgb(sc["original_path"])
+                proc, stats = preprocess_gpr_image(loaded, PreprocessConfig())
+                self.assertEqual(proc.shape, loaded.shape)
+                self.assertTrue(stats["opencv_active"])
 
     def test_300_image_dataset_validation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

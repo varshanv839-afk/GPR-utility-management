@@ -14,6 +14,7 @@ import plotly.graph_objects as go
 import streamlit as st
 from PIL import Image
 
+from subsurface.acquisition import ingest_gpr_scan_files_detailed, validate_and_decode_uploaded_image
 from subsurface.assistant import answer_project_question
 from subsurface.camera import (
     CAMERA_SCOPE_NOTICE,
@@ -152,6 +153,10 @@ if "latest_camera_frame" not in st.session_state:
     st.session_state["latest_camera_frame"] = None
 if "latest_camera_capture" not in st.session_state:
     st.session_state["latest_camera_capture"] = None
+if "gpr_upload_key" not in st.session_state:
+    st.session_state["gpr_upload_key"] = 0
+if "upload_feedback" not in st.session_state:
+    st.session_state["upload_feedback"] = None
 
 
 def _recompute_scan_detections_physics(scan_id: int) -> None:
@@ -320,6 +325,19 @@ if nav_page == "1. Scan Upload & Quality":
     with col_u1:
         with st.container(border=True):
             st.markdown("#### Upload GPR B-Scan Images")
+            st.caption("Upload genuine GPR radargram B-scans (PNG, JPG, JPEG; max 50 MB each). Ordinary photographs should not be used as GPR scans.")
+
+            feedback = st.session_state.get("upload_feedback")
+            if feedback:
+                if feedback.get("saved"):
+                    names_str = ", ".join(item["scan_name"] for item in feedback["saved"])
+                    st.success(f"Saved {len(feedback['saved'])} GPR scan(s) with automated quality analysis: {names_str}")
+                for dup in feedback.get("duplicates", []):
+                    st.warning(f"Duplicate skipped — {dup['filename']}: {dup['reason']}")
+                for err in feedback.get("errors", []):
+                    st.error(f"Rejected — {err['filename']}: {err['error']}")
+                st.session_state["upload_feedback"] = None
+
             dataset_tag = st.radio(
                 "Dataset Origin Classification",
                 ["real", "simulated"],
@@ -330,36 +348,60 @@ if nav_page == "1. Scan Upload & Quality":
                 "Select one or more GPR B-scan images (PNG, JPG, JPEG)",
                 type=["png", "jpg", "jpeg"],
                 accept_multiple_files=True,
+                key=f"gpr_uploader_{st.session_state['gpr_upload_key']}",
             )
-            default_line_y = st.number_input("Starting Survey Line Y (m)", min_value=0.0, value=float(len(scans) * 2.0), step=0.5)
-            line_spacing = st.number_input("Line Spacing for Multi-Upload (m)", min_value=0.0, value=2.0, step=0.5)
+            c_up1, c_up2, c_up3 = st.columns(3)
+            default_line_y = c_up1.number_input("Starting Line Y (m)", min_value=0.0, value=float(len(scans) * 2.0), step=0.5)
+            line_spacing = c_up2.number_input("Line Spacing (m)", min_value=0.0, value=2.0, step=0.5)
+            default_scan_len = c_up3.number_input("Scan Length (m)", min_value=0.5, max_value=200.0, value=10.0, step=0.5)
 
-            if uploaded_files and st.button("Save Uploaded Scans to Project", type="primary"):
-                added = 0
-                for idx, uf in enumerate(uploaded_files):
-                    img = Image.open(uf).convert("RGB")
-                    arr = np.array(img, dtype=np.uint8)
-                    q_res = analyze_scan_quality(arr)
-                    unique_name = f"{uuid.uuid4().hex[:8]}_{Path(uf.name).stem}.png"
-                    save_path = UPLOADS_DIR / unique_name
-                    img.save(save_path)
-                    db.add_scan(
-                        project_id=project_id,
-                        scan_name=uf.name,
-                        original_path=str(save_path),
-                        width_px=arr.shape[1],
-                        height_px=arr.shape[0],
-                        dataset_type=dataset_tag,
-                        scan_order=len(scans) + idx + 1,
-                        survey_line_y_m=default_line_y + idx * line_spacing,
-                        is_calibrated=False,
-                        quality_score=q_res["overall_score"],
-                        quality_grade=q_res["grade"],
-                        quality_details=q_res,
-                    )
-                    added += 1
-                st.success(f"Saved {added} scan(s) with automated quality analysis.")
-                st.rerun()
+            if uploaded_files:
+                staged_valid: List[Dict[str, Any]] = []
+                seen_batch_hashes = set()
+                for uf in uploaded_files:
+                    decoded = validate_and_decode_uploaded_image(uf)
+                    if not decoded["valid"]:
+                        st.error(f"{decoded['filename']}: {decoded['error']}")
+                        continue
+                    f_hash = decoded["file_hash"]
+                    if f_hash in seen_batch_hashes:
+                        st.warning(f"Duplicate in selection — {decoded['filename']} (skipped).")
+                        continue
+                    dup_row = db.find_duplicate_scan(project_id, f_hash)
+                    if dup_row is not None:
+                        st.warning(f"Duplicate upload — {decoded['filename']} already exists in project as '{dup_row['scan_name']}' (Scan #{dup_row['id']}).")
+                        continue
+                    seen_batch_hashes.add(f_hash)
+                    staged_valid.append(decoded)
+
+                if staged_valid:
+                    st.markdown(f"**Uploaded Scan Preview ({len(staged_valid)} valid)**")
+                    prev_cols = st.columns(min(3, len(staged_valid)))
+                    for idx, item in enumerate(staged_valid):
+                        size_kb = item["size_bytes"] / 1024.0
+                        resize_note = " · resized" if item["was_resized"] else ""
+                        prev_cols[idx % len(prev_cols)].image(
+                            item["rgb"],
+                            caption=f"{item['filename']} ({item['format']}, {item['width_px']}x{item['height_px']} px, {size_kb:.0f} KB{resize_note})",
+                            use_container_width=True,
+                        )
+
+                    if st.button("Save Uploaded Scans to Project", type="primary", use_container_width=True):
+                        ingest_res = ingest_gpr_scan_files_detailed(
+                            db=db,
+                            project_id=project_id,
+                            uploaded_files=uploaded_files,
+                            dataset_type=dataset_tag,
+                            starting_line_y_m=default_line_y,
+                            line_spacing_m=line_spacing,
+                            scan_length_m=default_scan_len,
+                        )
+                        st.session_state["upload_feedback"] = ingest_res
+                        if ingest_res["saved"]:
+                            st.session_state["gpr_upload_key"] += 1
+                        st.rerun()
+                else:
+                    st.info("No new valid GPR images ready to save.")
 
     with col_u2:
         with st.container(border=True):
@@ -429,47 +471,53 @@ if nav_page == "1. Scan Upload & Quality":
 
         sel_id = st.selectbox("Inspect Scan Quality & Original Image", [s["id"] for s in scans], format_func=lambda i: next(s["scan_name"] for s in scans if s["id"] == i))
         sel_scan = next(s for s in scans if s["id"] == sel_id)
-        img_rgb = load_image_rgb(sel_scan["original_path"])
-        q_details = sel_scan.get("quality_details") or analyze_scan_quality(img_rgb)
-
-        c1, c2 = st.columns([1.2, 1.0])
-        with c1:
-            st.image(img_rgb, caption=f"Original GPR B-Scan: {sel_scan['scan_name']} [{sel_scan['dataset_type'].upper()}]", use_container_width=True)
-        with c2:
-            grade = q_details["grade"]
-            badge_cls = "badge-ok" if grade == "Good" else ("badge-warn" if grade == "Fair" else "badge-danger")
-            st.markdown(
-                f"#### Quality Score: {q_details['overall_score']}/100 <span class='badge {badge_cls}'>{grade}</span>",
-                unsafe_allow_html=True,
-            )
-            sub = q_details.get("subscores", {})
-            q_fig = go.Figure(
-                go.Bar(
-                    x=list(sub.values()),
-                    y=list(sub.keys()),
-                    orientation="h",
-                    marker_color="#38BDF8",
-                )
-            )
-            q_fig.update_layout(
-                height=240,
-                margin=dict(l=10, r=10, t=10, b=10),
-                paper_bgcolor=THEME["bg_secondary"],
-                plot_bgcolor=THEME["bg_primary"],
-                font=dict(color=THEME["text_primary"]),
-                xaxis=dict(range=[0, 100]),
-            )
-            st.plotly_chart(q_fig, use_container_width=True)
-            st.caption(
-                f"SNR: {q_details.get('snr_db')} dB | Dynamic Range: {q_details.get('dynamic_range')} | "
-                f"Banding Ratio: {q_details.get('banding_ratio')}"
-            )
-            for sug in q_details.get("suggestions", []):
-                st.write(f"- {sug}")
-
-            if st.button("Delete Selected Scan", type="secondary"):
+        if not Path(sel_scan["original_path"]).exists():
+            st.error(f"Scan image file missing on disk: `{sel_scan['original_path']}`")
+            if st.button("Delete Missing Scan Record", type="secondary"):
                 db.delete_scan(sel_id)
                 st.rerun()
+        else:
+            img_rgb = load_image_rgb(sel_scan["original_path"])
+            q_details = sel_scan.get("quality_details") or analyze_scan_quality(img_rgb)
+
+            c1, c2 = st.columns([1.2, 1.0])
+            with c1:
+                st.image(img_rgb, caption=f"Original GPR B-Scan: {sel_scan['scan_name']} [{sel_scan['dataset_type'].upper()}]", use_container_width=True)
+            with c2:
+                grade = q_details["grade"]
+                badge_cls = "badge-ok" if grade == "Good" else ("badge-warn" if grade == "Fair" else "badge-danger")
+                st.markdown(
+                    f"#### Quality Score: {q_details['overall_score']}/100 <span class='badge {badge_cls}'>{grade}</span>",
+                    unsafe_allow_html=True,
+                )
+                sub = q_details.get("subscores", {})
+                q_fig = go.Figure(
+                    go.Bar(
+                        x=list(sub.values()),
+                        y=list(sub.keys()),
+                        orientation="h",
+                        marker_color="#38BDF8",
+                    )
+                )
+                q_fig.update_layout(
+                    height=240,
+                    margin=dict(l=10, r=10, t=10, b=10),
+                    paper_bgcolor=THEME["bg_secondary"],
+                    plot_bgcolor=THEME["bg_primary"],
+                    font=dict(color=THEME["text_primary"]),
+                    xaxis=dict(range=[0, 100]),
+                )
+                st.plotly_chart(q_fig, use_container_width=True)
+                st.caption(
+                    f"SNR: {q_details.get('snr_db')} dB | Dynamic Range: {q_details.get('dynamic_range')} | "
+                    f"Banding Ratio: {q_details.get('banding_ratio')}"
+                )
+                for sug in q_details.get("suggestions", []):
+                    st.write(f"- {sug}")
+
+                if st.button("Delete Selected Scan", type="secondary"):
+                    db.delete_scan(sel_id)
+                    st.rerun()
 
 
 # ---------------------------------------------------------------------------
@@ -1292,11 +1340,8 @@ elif nav_page == "8. PDF Report & AI Assistant":
 # MODULE 9: Live Camera (OpenCV Surface Monitoring)
 # ---------------------------------------------------------------------------
 elif nav_page == "9. Live Camera (OpenCV)":
-    st.subheader("Module 9: Live Camera (OpenCV Surface Monitoring)")
-    st.warning(
-        f"**Important Technical Limitation:** A normal optical webcam **cannot detect underground pipes or cables** "
-        f"through soil or pavement.\n\n{CAMERA_SCOPE_NOTICE}"
-    )
+    st.subheader("Module 9: Live Camera (OpenCV)")
+    st.caption("Optical surface-site monitoring, live video preview, and timestamped image capture.")
 
     cam_col_left, cam_col_right = st.columns([1.45, 1.0])
 
@@ -1432,7 +1477,7 @@ elif nav_page == "9. Live Camera (OpenCV)":
                         st.session_state["latest_camera_frame"] = frame_rgb
                         st.image(
                             frame_rgb,
-                            caption=f"Live Optical Feed — Camera {st.session_state['camera_index']} (Surface Monitoring Only · Not Sent to GPR YOLO11)",
+                            caption=f"Live Camera Feed — Camera {st.session_state['camera_index']}",
                             use_container_width=True,
                         )
                     else:
@@ -1472,7 +1517,7 @@ elif nav_page == "9. Live Camera (OpenCV)":
             if display_cap_path:
                 st.image(load_image_rgb(display_cap_path), caption=f"Captured: {display_cap_time}", use_container_width=True)
                 st.code(display_cap_path, language=None)
-                st.caption("Stored strictly as surface-site documentation (never fed to GPR underground detection).")
+                st.caption("Saved surface documentation capture.")
             else:
                 st.info("No surface camera images captured for this project yet.")
 
